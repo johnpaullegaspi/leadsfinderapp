@@ -14,10 +14,14 @@ public sealed class SettingsService : ISettingsService
 {
     private static readonly byte[] ApiKeyEntropy = Encoding.UTF8.GetBytes("LeadFinder.ApiKey.v1");
     private static readonly byte[] DbPasswordEntropy = Encoding.UTF8.GetBytes("LeadFinder.DbPassword.v1");
+    private static readonly byte[] OpenAiApiKeyEntropy = Encoding.UTF8.GetBytes("LeadFinder.OpenAiApiKey.v1");
+    private static readonly byte[] SmtpPasswordEntropy = Encoding.UTF8.GetBytes("LeadFinder.SmtpPassword.v1");
 
     private readonly string _settingsPath;
     private readonly string _apiKeyPath;
     private readonly string _dbPasswordPath;
+    private readonly string _openAiApiKeyPath;
+    private readonly string _smtpPasswordPath;
 
     public AppSettings Settings { get; private set; }
 
@@ -31,6 +35,8 @@ public sealed class SettingsService : ISettingsService
         _settingsPath = Path.Combine(folder, "settings.json");
         _apiKeyPath = Path.Combine(folder, "apikey.dat");
         _dbPasswordPath = Path.Combine(folder, "dbpassword.dat");
+        _openAiApiKeyPath = Path.Combine(folder, "openai-apikey.dat");
+        _smtpPasswordPath = Path.Combine(folder, "smtp-password.dat");
 
         Settings = Load();
     }
@@ -67,6 +73,14 @@ public sealed class SettingsService : ISettingsService
     public string? GetDbPassword() => ReadProtectedFile(_dbPasswordPath, DbPasswordEntropy);
 
     public void SaveDbPassword(string password) => WriteProtectedFile(_dbPasswordPath, password, DbPasswordEntropy);
+
+    public string? GetOpenAiApiKey() => ReadProtectedFile(_openAiApiKeyPath, OpenAiApiKeyEntropy);
+
+    public void SaveOpenAiApiKey(string apiKey) => WriteProtectedFile(_openAiApiKeyPath, apiKey, OpenAiApiKeyEntropy);
+
+    public string? GetSmtpPassword() => ReadProtectedFile(_smtpPasswordPath, SmtpPasswordEntropy);
+
+    public void SaveSmtpPassword(string password) => WriteProtectedFile(_smtpPasswordPath, password, SmtpPasswordEntropy);
 
     private static string? ReadProtectedFile(string path, byte[] entropy)
     {

@@ -19,6 +19,8 @@ public partial class MainForm : Form
     private readonly IExcelExportService _excelExportService;
     private readonly ISettingsService _settingsService;
     private readonly ILeadRepository _leadRepository;
+    private readonly IProposalService _proposalService;
+    private readonly IEmailSenderService _emailSenderService;
 
     private List<Lead> _leads = new();
     private SearchCriteria? _lastCriteria;
@@ -30,7 +32,9 @@ public partial class MainForm : Form
         IEmailDiscoveryService emailDiscoveryService,
         IExcelExportService excelExportService,
         ISettingsService settingsService,
-        ILeadRepository leadRepository)
+        ILeadRepository leadRepository,
+        IProposalService proposalService,
+        IEmailSenderService emailSenderService)
     {
         _geocodingService = geocodingService;
         _placesService = placesService;
@@ -38,6 +42,8 @@ public partial class MainForm : Form
         _excelExportService = excelExportService;
         _settingsService = settingsService;
         _leadRepository = leadRepository;
+        _proposalService = proposalService;
+        _emailSenderService = emailSenderService;
 
         BuildLayout();
         WireEvents();
@@ -52,6 +58,7 @@ public partial class MainForm : Form
         _cancelButton.Click += (_, _) => _searchCts?.Cancel();
         _exportButton.Click += OnExportClick;
         _saveToDbButton.Click += OnSaveToDbClick;
+        _sendProposalButton.Click += OnSendProposalClick;
         _resultsGrid.CellContentClick += OnGridCellContentClick;
     }
 
@@ -64,6 +71,7 @@ public partial class MainForm : Form
         }
         _radiusNumeric.Value = (decimal)Math.Clamp(settings.DefaultRadius, 1, 50);
         _unitCombo.SelectedIndex = settings.DefaultUnitIsMiles ? 0 : 1;
+        _requireEmailCheckBox.Checked = settings.DefaultRequireEmail;
     }
 
     private void RefreshApiKeyWarning()
@@ -76,9 +84,59 @@ public partial class MainForm : Form
 
     private void OnSettingsClick(object? sender, EventArgs e)
     {
-        using var dialog = new SettingsForm(_settingsService, _leadRepository);
+        using var dialog = new SettingsForm(_settingsService, _leadRepository, _emailSenderService);
         dialog.ShowDialog(this);
         RefreshApiKeyWarning();
+    }
+
+    private void OnSendProposalClick(object? sender, EventArgs e)
+    {
+        var checkedLeads = _leads.Where(lead => lead.IsSelected).ToList();
+        if (checkedLeads.Count == 0)
+        {
+            MessageBox.Show(
+                this,
+                "Check at least one business in the results table first (use the checkbox column, or Select All).",
+                "No businesses selected",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            return;
+        }
+
+        // With "Only include businesses with an email address" unchecked, the results table can
+        // contain businesses with no email — there's nowhere to send those a proposal, so leave
+        // them out here rather than letting the send fail on a blank recipient.
+        var selectedLeads = checkedLeads.Where(lead => !string.IsNullOrWhiteSpace(lead.Email)).ToList();
+        var skippedNoEmail = checkedLeads.Count - selectedLeads.Count;
+
+        if (selectedLeads.Count == 0)
+        {
+            MessageBox.Show(
+                this,
+                "None of the checked businesses have a discoverable email address, so there's nowhere to send a proposal.",
+                "No email address",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            return;
+        }
+
+        if (skippedNoEmail > 0)
+        {
+            var proceed = MessageBox.Show(
+                this,
+                $"{skippedNoEmail} of the checked businesses have no email address and will be skipped. " +
+                $"Continue with the remaining {selectedLeads.Count}?",
+                "Some businesses will be skipped",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Information);
+            if (proceed != DialogResult.Yes)
+            {
+                return;
+            }
+        }
+
+        using var dialog = new SendProposalsForm(selectedLeads, _proposalService, _emailSenderService, _settingsService);
+        dialog.ShowDialog(this);
     }
 
     private async void OnSearchClick(object? sender, EventArgs e)
@@ -112,20 +170,30 @@ public partial class MainForm : Form
             var leads = await _placesService.SearchMultipleAsync(
                 criteria.Keywords, center, criteria.RadiusInMeters, criteria.MaxResults, apiKey, progress, _searchCts.Token);
 
-            if (criteria.DiscoverEmails && leads.Count > 0)
+            var totalFound = leads.Count;
+            var withEmailCount = 0;
+
+            if (leads.Count > 0)
             {
+                // Every business's email is looked up regardless — it's useful information (and
+                // needed later to send a proposal) even for businesses the user chooses to keep
+                // despite having no email. Whether businesses with no email actually get dropped
+                // from the results depends on the "Only include businesses with an email address"
+                // checkbox (SearchCriteria.RequireEmail).
                 await _emailDiscoveryService.DiscoverEmailsAsync(leads, progress, _searchCts.Token);
+                withEmailCount = leads.Count(lead => !string.IsNullOrWhiteSpace(lead.Email));
+
+                if (criteria.RequireEmail)
+                {
+                    leads = leads.Where(lead => !string.IsNullOrWhiteSpace(lead.Email)).ToList();
+                }
             }
 
             _leads = leads;
             _lastCriteria = criteria;
             BindResults();
 
-            SetStatus(
-                leads.Count == 0
-                    ? "No businesses found. Try a larger radius or a different industry."
-                    : $"Found {leads.Count} business{(leads.Count == 1 ? string.Empty : "es")}.",
-                isWarning: false);
+            SetStatus(BuildResultStatusMessage(totalFound, leads.Count, withEmailCount, criteria.RequireEmail), isWarning: false);
 
             SaveLocationDefaults(criteria);
         }
@@ -151,12 +219,55 @@ public partial class MainForm : Form
         }
     }
 
+    private static string BuildResultStatusMessage(int totalFound, int keptCount, int withEmailCount, bool requireEmail)
+    {
+        if (totalFound == 0)
+        {
+            return "No businesses found. Try a larger radius or a different industry.";
+        }
+
+        if (requireEmail)
+        {
+            if (keptCount == 0)
+            {
+                return $"Found {totalFound} business{(totalFound == 1 ? string.Empty : "es")}, but none had a " +
+                       "discoverable email address, so none were kept. Try a larger radius or a different industry.";
+            }
+
+            var excludedNoEmail = totalFound - keptCount;
+            var message = $"Found {keptCount} business{(keptCount == 1 ? string.Empty : "es")} with an email address.";
+            if (excludedNoEmail > 0)
+            {
+                message += $" ({excludedNoEmail} without an email {(excludedNoEmail == 1 ? "was" : "were")} excluded.)";
+            }
+            return message;
+        }
+
+        var withoutEmailCount = totalFound - withEmailCount;
+        var baseMessage = $"Found {totalFound} business{(totalFound == 1 ? string.Empty : "es")}.";
+        if (withoutEmailCount == 0)
+        {
+            baseMessage += " All have an email address.";
+        }
+        else if (withEmailCount == 0)
+        {
+            baseMessage += " None have a discoverable email address.";
+        }
+        else
+        {
+            baseMessage += $" {withEmailCount} of them {(withEmailCount == 1 ? "has" : "have")} an email address " +
+                            $"({withoutEmailCount} {(withoutEmailCount == 1 ? "doesn't" : "don't")}).";
+        }
+        return baseMessage;
+    }
+
     private void SaveLocationDefaults(SearchCriteria criteria)
     {
         var settings = _settingsService.Settings;
         settings.DefaultLocation = criteria.Location;
         settings.DefaultRadius = criteria.Radius;
         settings.DefaultUnitIsMiles = criteria.Unit == DistanceUnit.Miles;
+        settings.DefaultRequireEmail = criteria.RequireEmail;
         _settingsService.SaveSettings(settings);
     }
 
@@ -269,6 +380,16 @@ public partial class MainForm : Form
         }
 
         var columnName = _resultsGrid.Columns[e.ColumnIndex].Name;
+
+        if (columnName == "Select")
+        {
+            // Checkbox columns don't commit their new value to the bound object until the cell
+            // exits edit mode — force that immediately so _leads reflects the click right away.
+            _resultsGrid.EndEdit();
+            UpdateSendProposalButtonEnabled();
+            return;
+        }
+
         string? url = columnName switch
         {
             "Website" when !string.IsNullOrWhiteSpace(lead.Website) => lead.Website,
@@ -303,6 +424,22 @@ public partial class MainForm : Form
         };
         _exportButton.Enabled = _leads.Count > 0;
         _saveToDbButton.Enabled = _leads.Count > 0;
+        _sendProposalButton.Enabled = false;
+    }
+
+    private void SetAllLeadsSelected(bool isSelected)
+    {
+        foreach (var lead in _leads)
+        {
+            lead.IsSelected = isSelected;
+        }
+        _resultsGrid.Refresh();
+        UpdateSendProposalButtonEnabled();
+    }
+
+    private void UpdateSendProposalButtonEnabled()
+    {
+        _sendProposalButton.Enabled = _leads.Any(lead => lead.IsSelected);
     }
 
     private void SetSearchingState(bool isSearching)
@@ -316,7 +453,7 @@ public partial class MainForm : Form
         _industryMultiSelect.Enabled = !isSearching;
         _customKeywordTextBox.Enabled = !isSearching;
         _maxResultsCombo.Enabled = !isSearching;
-        _findEmailsCheckBox.Enabled = !isSearching;
+        _requireEmailCheckBox.Enabled = !isSearching;
     }
 
     private void SetStatus(string message, bool isWarning)
@@ -377,8 +514,8 @@ public partial class MainForm : Form
             Radius = (double)_radiusNumeric.Value,
             Unit = unit,
             Keywords = keywords,
-            DiscoverEmails = _findEmailsCheckBox.Checked,
             MaxResults = maxResults,
+            RequireEmail = _requireEmailCheckBox.Checked,
         };
         return null;
     }

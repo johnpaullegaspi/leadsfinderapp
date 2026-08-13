@@ -21,9 +21,14 @@ public sealed class SearchCriteria
     /// </summary>
     public required IReadOnlyList<string> Keywords { get; init; }
 
-    public bool DiscoverEmails { get; init; }
-
     public int MaxResults { get; init; } = 20;
+
+    /// <summary>
+    /// When true (the default), businesses with no discoverable email address are looked up
+    /// but then dropped from the results — email discovery still runs either way, since a
+    /// business's email is still useful information even when it isn't required.
+    /// </summary>
+    public bool RequireEmail { get; init; } = true;
 
     public double RadiusInMeters => Unit == DistanceUnit.Miles ? Radius * 1609.344 : Radius * 1000.0;
 

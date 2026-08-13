@@ -18,5 +18,15 @@ public interface ISettingsService
 
     void SaveDbPassword(string password);
 
+    /// <summary>The OpenAI API key used to generate proposal emails.</summary>
+    string? GetOpenAiApiKey();
+
+    void SaveOpenAiApiKey(string apiKey);
+
+    /// <summary>The SMTP account password used to send proposal emails.</summary>
+    string? GetSmtpPassword();
+
+    void SaveSmtpPassword(string password);
+
     void SaveSettings(AppSettings settings);
 }

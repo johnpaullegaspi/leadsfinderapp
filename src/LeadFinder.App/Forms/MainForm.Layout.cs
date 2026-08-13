@@ -21,7 +21,7 @@ public partial class MainForm
     private TextBox _customKeywordTextBox = null!;
     private Label _customKeywordLabel = null!;
     private ComboBox _maxResultsCombo = null!;
-    private CheckBox _findEmailsCheckBox = null!;
+    private CheckBox _requireEmailCheckBox = null!;
     private Button _searchButton = null!;
     private Button _cancelButton = null!;
 
@@ -36,6 +36,7 @@ public partial class MainForm
     private Label _resultCountLabel = null!;
     private Button _exportButton = null!;
     private Button _saveToDbButton = null!;
+    private Button _sendProposalButton = null!;
 
     private void BuildLayout()
     {
@@ -184,15 +185,16 @@ public partial class MainForm
             WrapContents = false,
         };
 
-        _findEmailsCheckBox = new CheckBox
+        _requireEmailCheckBox = new CheckBox
         {
-            Text = "Look up email addresses (slower)",
+            Text = "Only include businesses with an email address",
             AutoSize = true,
-            Font = Theme.FontBase,
-            ForeColor = Theme.TextPrimary,
-            Margin = new Padding(0, 8, 24, 0),
+            Font = Theme.FontSmall,
+            ForeColor = Theme.TextSecondary,
+            Checked = true,
+            Margin = new Padding(0, 12, 24, 0),
         };
-        actionsRow.Controls.Add(_findEmailsCheckBox);
+        actionsRow.Controls.Add(_requireEmailCheckBox);
 
         _searchButton = new Button { Text = "Search", Width = 120, Margin = new Padding(0, 2, 8, 0) };
         Theme.StylePrimaryButton(_searchButton);
@@ -298,16 +300,27 @@ public partial class MainForm
         };
         Theme.StyleSecondaryButton(_saveToDbButton);
 
+        _sendProposalButton = new Button
+        {
+            Text = "Send Proposal",
+            Width = 150,
+            Enabled = false,
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+        };
+        Theme.StyleSecondaryButton(_sendProposalButton);
+
         void PositionFooterButtons()
         {
             _exportButton.Location = new Point(_footerPanel.Width - _exportButton.Width - 24, 11);
             _saveToDbButton.Location = new Point(_exportButton.Location.X - _saveToDbButton.Width - 12, 11);
+            _sendProposalButton.Location = new Point(_saveToDbButton.Location.X - _sendProposalButton.Width - 12, 11);
         }
 
         PositionFooterButtons();
         _footerPanel.Resize += (_, _) => PositionFooterButtons();
 
         _footerPanel.Controls.Add(_resultCountLabel);
+        _footerPanel.Controls.Add(_sendProposalButton);
         _footerPanel.Controls.Add(_saveToDbButton);
         _footerPanel.Controls.Add(_exportButton);
     }
@@ -321,15 +334,60 @@ public partial class MainForm
             Padding = new Padding(24, 16, 24, 16),
         };
 
+        var selectionToolbar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 26,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+        };
+
+        var selectAllLink = new LinkLabel
+        {
+            Text = "Select All",
+            AutoSize = true,
+            Font = Theme.FontSmall,
+            LinkColor = Theme.Accent,
+            Margin = new Padding(0, 4, 16, 0),
+        };
+        selectAllLink.LinkClicked += (_, _) => SetAllLeadsSelected(true);
+
+        var clearSelectionLink = new LinkLabel
+        {
+            Text = "Clear Selection",
+            AutoSize = true,
+            Font = Theme.FontSmall,
+            LinkColor = Theme.Accent,
+            Margin = new Padding(0, 4, 0, 0),
+        };
+        clearSelectionLink.LinkClicked += (_, _) => SetAllLeadsSelected(false);
+
+        selectionToolbar.Controls.Add(selectAllLink);
+        selectionToolbar.Controls.Add(clearSelectionLink);
+
         _resultsGrid = new DataGridView { Dock = DockStyle.Fill, AutoGenerateColumns = false };
         Theme.StyleGrid(_resultsGrid);
+        // The grid needs one editable column (the "Select" checkbox for proposal batches); a
+        // grid-level ReadOnly=true overrides per-column settings, so it must come off here and
+        // be re-applied to every other column individually once they're built.
+        _resultsGrid.ReadOnly = false;
         BuildResultsGridColumns();
 
         _resultsCard.Controls.Add(_resultsGrid);
+        _resultsCard.Controls.Add(selectionToolbar);
     }
 
     private void BuildResultsGridColumns()
     {
+        _resultsGrid.Columns.Add(new DataGridViewCheckBoxColumn
+        {
+            Name = "Select",
+            HeaderText = string.Empty,
+            DataPropertyName = nameof(Lead.IsSelected),
+            FillWeight = 36,
+            Resizable = DataGridViewTriState.False,
+            SortMode = DataGridViewColumnSortMode.NotSortable,
+        });
         _resultsGrid.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "Name",
@@ -401,5 +459,15 @@ public partial class MainForm
             DataPropertyName = nameof(Lead.BusinessStatus),
             FillWeight = 95,
         });
+
+        // Only the "Select" checkbox column should actually be editable — everything else stays
+        // display-only, same as before the grid-level ReadOnly had to come off.
+        foreach (DataGridViewColumn column in _resultsGrid.Columns)
+        {
+            if (column.Name != "Select")
+            {
+                column.ReadOnly = true;
+            }
+        }
     }
 }

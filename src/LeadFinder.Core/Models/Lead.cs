@@ -15,4 +15,8 @@ public sealed class Lead
     public double? Rating { get; init; }
     public int? ReviewCount { get; init; }
     public string BusinessStatus { get; init; } = string.Empty;
+
+    /// <summary>UI-only: whether this row's checkbox is checked in the results grid, to pick
+    /// which leads a "Send Proposal" batch should cover. Never persisted.</summary>
+    public bool IsSelected { get; set; }
 }
